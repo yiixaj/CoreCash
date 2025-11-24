@@ -1,0 +1,261 @@
+import 'package:flutter/material.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+
+import '../models/transaction.dart';
+import '../services/hive_service.dart';
+import '../services/sync_service.dart';
+import '../main.dart'; // Para acceder a ThemeProvider
+import 'add_transaction_screen.dart';
+import 'reports_screen.dart';
+import 'categories_screen.dart';
+import 'goals_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  final HiveService hiveService;
+  final SyncService syncService;
+
+  const HomeScreen({
+    super.key,
+    required this.hiveService,
+    required this.syncService,
+  });
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _selectedIndex = 0;
+
+  void _onItemTapped(int index) {
+    if (index == 1) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const AddTransactionScreen(),
+        ),
+      ).then((_) {
+        setState(() => _selectedIndex = 0);
+      });
+    } else {
+      setState(() => _selectedIndex = index);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screens = [
+      _DashboardTab(
+        hiveService: widget.hiveService,
+        syncService: widget.syncService,
+      ),
+      const SizedBox(),
+      const GoalsScreen(),
+      const CategoriesScreen(),
+    ];
+
+    return Scaffold(
+      body: screens[_selectedIndex == 1 ? 0 : _selectedIndex],
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _selectedIndex,
+        onTap: _onItemTapped,
+        type: BottomNavigationBarType.fixed,
+        items: const [
+          BottomNavigationBarItem(
+            icon: Icon(Icons.dashboard),
+            label: 'Dashboard',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.add_circle),
+            label: 'Nueva',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.flag),
+            label: 'Metas',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.category),
+            label: 'Categorías',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DashboardTab extends StatefulWidget {
+  final HiveService hiveService;
+  final SyncService syncService;
+
+  const _DashboardTab({
+    required this.hiveService,
+    required this.syncService,
+  });
+
+  @override
+  State<_DashboardTab> createState() => _DashboardTabState();
+}
+
+class _DashboardTabState extends State<_DashboardTab> {
+  late Box transactionBox;
+
+  @override
+  void initState() {
+    super.initState();
+    transactionBox = Hive.box('transactions');
+  }
+
+  double getTotalIngresos() {
+    final items = transactionBox.values.cast<TransactionModel>();
+    return items
+        .where((t) => t.tipo == "ingreso")
+        .fold(0.0, (sum, t) => sum + t.monto);
+  }
+
+  double getTotalEgresos() {
+    final items = transactionBox.values.cast<TransactionModel>();
+    return items
+        .where((t) => t.tipo == "egreso")
+        .fold(0.0, (sum, t) => sum + t.monto);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final themeProvider = ThemeProvider.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text("Dashboard"),
+        actions: [
+          // Botón de tema
+          IconButton(
+            icon: Icon(isDark ? Icons.light_mode : Icons.dark_mode),
+            tooltip: isDark ? 'Modo Claro' : 'Modo Oscuro',
+            onPressed: () {
+              themeProvider?.toggleTheme();
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.bar_chart),
+            tooltip: 'Gráficos',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ReportsScreen()),
+              );
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.sync),
+            tooltip: 'Sincronizar',
+            onPressed: () async {
+              try {
+                await widget.syncService.syncPendingTransactions();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text("Sincronización completada")),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text("Error: $e")),
+                );
+              }
+            },
+          ),
+        ],
+      ),
+      body: ValueListenableBuilder(
+        valueListenable: transactionBox.listenable(),
+        builder: (context, box, _) {
+          final items = box.values.cast<TransactionModel>().toList();
+          items.sort((a, b) => b.fecha.compareTo(a.fecha));
+
+          final ingresos = getTotalIngresos();
+          final egresos = getTotalEgresos();
+          final balance = ingresos - egresos;
+
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              // RESUMEN
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      const Text(
+                        "Resumen financiero",
+                        style: TextStyle(
+                            fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 10),
+                      _summaryRow("Ingresos", ingresos, Colors.green),
+                      const SizedBox(height: 10),
+                      _summaryRow("Egresos", egresos, Colors.red),
+                      const Divider(),
+                      _summaryRow("Balance", balance,
+                          balance >= 0 ? AppColors.teal : AppColors.red),
+                    ],
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 20),
+
+              const Text(
+                "Transacciones recientes",
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+
+              const SizedBox(height: 10),
+
+              ...items.take(10).map((t) => _transactionTile(t)),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _transactionTile(TransactionModel t) {
+    return Card(
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: t.tipo == "ingreso" ? Colors.green : Colors.red,
+          child: Icon(
+            t.tipo == "ingreso" ? Icons.arrow_downward : Icons.arrow_upward,
+            color: Colors.white,
+          ),
+        ),
+        title: Text(t.descripcion.isEmpty ? "(Sin descripción)" : t.descripcion),
+        subtitle: Text(t.fecha.toLocal().toString().split(".")[0]),
+        trailing: Text(
+          "\$${t.monto.toStringAsFixed(2)}",
+          style: TextStyle(
+            color: t.tipo == "ingreso" ? Colors.green : Colors.red,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _summaryRow(String label, double value, Color color) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label),
+        Text(
+          "\$${value.toStringAsFixed(2)}",
+          style: TextStyle(
+            color: color,
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      ],
+    );
+  }
+}
